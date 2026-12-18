@@ -3,6 +3,7 @@ import type { DesktopSettings, WallpaperId } from '@/types/os';
 export const MAX_FILE_BYTES = 3 * 1024 * 1024; // 3 MB
 export const MAX_DESKTOP_BYTES = 20 * 1024 * 1024; // 20 MB
 export const FOLDER_MARKER_NAME = '.klasor';
+export const FOLDER_MARKER_CONTENT = 'kuvarz-folder-marker\n';
 export const SETTINGS_FILE_NAME = '.ayarlar.json';
 
 export const DEFAULT_FOLDERS = ['Masaüstü', 'Belgeler', 'Resimler'] as const;

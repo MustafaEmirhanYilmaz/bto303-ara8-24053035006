@@ -18,6 +18,7 @@ import type {
 import {
   DEFAULT_FOLDERS,
   DEFAULT_SETTINGS,
+  FOLDER_MARKER_CONTENT,
   FOLDER_MARKER_NAME,
   MAX_DESKTOP_BYTES,
   MAX_FILE_BYTES,
@@ -60,10 +61,21 @@ function isAccessMismatchError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
   return (
-    msg.includes('private access on a public store') ||
-    msg.includes('public access on a private store') ||
-    msg.includes('access must be')
+    msg.includes('private') ||
+    msg.includes('public') ||
+    msg.includes('access must be') ||
+    msg.includes('access denied')
   );
+}
+
+function detectAccessFromBlobs(blobs: ListBlobResultBlob[]): void {
+  if (blobs.length === 0) return;
+  const sampleUrl = blobs[0].url.toLowerCase();
+  if (sampleUrl.includes('.private.blob.vercel-storage.com')) {
+    cachedBlobAccess = 'private';
+  } else if (sampleUrl.includes('.public.blob.vercel-storage.com')) {
+    cachedBlobAccess = 'public';
+  }
 }
 
 async function withAccessFallback<T>(fn: (access: BlobAccess) => Promise<T>): Promise<T> {
@@ -125,6 +137,7 @@ async function listAllDesktopBlobs(normalizedCode: string): Promise<ListBlobResu
       all.push(...res.blobs);
       cursor = res.hasMore ? res.cursor : undefined;
     } while (cursor);
+    detectAccessFromBlobs(all);
     return all;
   } catch (err) {
     throw mapBlobError(err);
@@ -245,12 +258,16 @@ export async function initializeDesktop(normalizedCode: string): Promise<Desktop
     await withAccessFallback(async (access) => {
       await Promise.all([
         ...DEFAULT_FOLDERS.map((folder) =>
-          put(buildScopedBlobPath(normalizedCode, `${folder}/${FOLDER_MARKER_NAME}`), '', {
-            access,
-            addRandomSuffix: false,
-            allowOverwrite: true,
-            contentType: 'text/plain; charset=utf-8',
-          })
+          put(
+            buildScopedBlobPath(normalizedCode, `${folder}/${FOLDER_MARKER_NAME}`),
+            FOLDER_MARKER_CONTENT,
+            {
+              access,
+              addRandomSuffix: false,
+              allowOverwrite: true,
+              contentType: 'text/plain; charset=utf-8',
+            }
+          )
         ),
         put(buildScopedBlobPath(normalizedCode, 'Belgeler/Merhaba.txt'), WELCOME_FILE_CONTENT, {
           access,
@@ -370,7 +387,7 @@ export async function uploadFilesToFolder(
         `${folderPath}/${FOLDER_MARKER_NAME}`
       );
       if (!existingSizeByPath.has(markerPath)) {
-        await put(markerPath, '', {
+        await put(markerPath, FOLDER_MARKER_CONTENT, {
           access,
           addRandomSuffix: false,
           allowOverwrite: true,
@@ -418,9 +435,31 @@ export async function downloadDesktopFile(
   const blobPath = buildScopedBlobPath(normalizedCode, relPath);
   const fileName = relPath.split('/').pop() || 'dosya';
 
-  const result = await withAccessFallback((access) =>
-    get(blobPath, { access, useCache: false })
-  );
+  assertStorageConfigured();
+  const primary = getInitialAccess();
+  let result: Awaited<ReturnType<typeof get>> = null;
+  try {
+    result = await get(blobPath, { access: primary, useCache: false });
+    if (result) {
+      cachedBlobAccess = primary;
+    }
+  } catch (err) {
+    if (!isAccessMismatchError(err)) {
+      throw mapBlobError(err);
+    }
+  }
+
+  if (!result) {
+    const secondary: BlobAccess = primary === 'public' ? 'private' : 'public';
+    try {
+      result = await get(blobPath, { access: secondary, useCache: false });
+      if (result) {
+        cachedBlobAccess = secondary;
+      }
+    } catch (err) {
+      throw mapBlobError(err);
+    }
+  }
 
   if (!result || result.statusCode !== 200) {
     throw new StorageApiError('İstenen dosya bulunamadı.', 404);
@@ -479,7 +518,7 @@ export async function createDesktopFolder(
   );
 
   await withAccessFallback((access) =>
-    put(markerPath, '', {
+    put(markerPath, FOLDER_MARKER_CONTENT, {
       access,
       addRandomSuffix: false,
       allowOverwrite: true,
